@@ -2,7 +2,9 @@
 
 import argparse
 import configparser
+import gzip
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -62,6 +64,31 @@ def parse_log_date(filename: str) -> date | None:
         return None
 
 
+def find_latest_log(log_dir: Path) -> LogFile | None:
+    """За один проход находит лог с самой поздней датой в имени."""
+    latest: LogFile | None = None
+
+    for path in log_dir.iterdir():
+        log_date = parse_log_date(path.name)
+        if log_date is None or not path.is_file():
+            continue
+
+        if latest is None or log_date > latest.log_date:
+            latest = LogFile(path, log_date)
+
+    return latest
+
+
+def read_log_lines(log: LogFile) -> Iterator[str]:
+    """Читает обычный или сжатый лог по одной строке."""
+    if log.extension == ".gz":
+        with gzip.open(log.path, "rt", encoding="utf-8") as compressed:
+            yield from compressed
+    else:
+        with log.path.open(encoding="utf-8") as plain:
+            yield from plain
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Разбирает аргументы командной строки анализатора."""
     parser = argparse.ArgumentParser(description="Анализатор логов nginx")
@@ -70,12 +97,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main() -> None:
-    """Загружает настройки при запуске анализатора."""
+    """Загружает настройки и находит самый свежий лог."""
     args = parse_args()
     try:
-        load_config(args.config)
+        config = load_config(args.config)
     except FileNotFoundError:
         raise SystemExit(f"Файл настроек не найден: {args.config}") from None
+
+    log_dir = Path(str(config["LOG_DIR"]))
+    try:
+        latest = find_latest_log(log_dir)
+    except OSError as error:
+        raise SystemExit(f"Не удалось прочитать папку логов: {error}") from None
+
+    if latest is None:
+        print(f"В папке {log_dir} нет подходящих логов.")
+        return
+
+    print(f"Самый свежий лог: {latest.path}")
 
 
 if __name__ == "__main__":
